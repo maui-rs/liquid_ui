@@ -1,5 +1,5 @@
 //! Navigation and tool groups share the window's focus and page machinery.
-use crate::{Glass, GlassSettings, GlassSurface, GlassTheme, column, focus, row};
+use crate::{Glass, GlassSettings, GlassSurface, GlassTheme, column, focus, motion, row};
 use maui::{
     AnyElement, App, ElementId, Role, SharedString, StyleRefinement, Window, div, prelude::*, px,
     ui,
@@ -92,8 +92,14 @@ impl GlassNavigationBar {
     }
 }
 impl RenderOnce for GlassNavigationBar {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = GlassTheme::current(w);
+        let reveal = motion::replacement(
+            (self.id.clone(), "title"),
+            (self.title.clone(), self.subtitle.clone()),
+            w,
+            cx,
+        );
         row()
             .id(self.id)
             .role(Role::Navigation)
@@ -108,6 +114,7 @@ impl RenderOnce for GlassNavigationBar {
                 column()
                     .id("title")
                     .role(Role::Heading)
+                    .opacity(0.55 + 0.45 * reveal)
                     .flex_1()
                     .min_w_0()
                     .items_center()
@@ -137,6 +144,8 @@ impl RenderOnce for GlassNavigationBar {
 #[derive(maui::IntoElement)]
 pub struct GlassSidebar {
     choices: ui::ChoiceGroup,
+    selected: Option<usize>,
+    count: usize,
     label: SharedString,
     icons: Vec<AnyElement>,
     disabled: BTreeSet<usize>,
@@ -151,6 +160,7 @@ impl GlassSidebar {
         change: impl Fn(usize, &mut Window, &mut App) + 'static,
     ) -> Self {
         let labels: Vec<_> = items.into_iter().map(Into::into).collect();
+        let count = labels.len();
         let selected = (!labels.is_empty()).then_some(index.min(labels.len().saturating_sub(1)));
         let choices = ui::ChoiceGroup::new(
             id,
@@ -164,6 +174,8 @@ impl GlassSidebar {
         );
         Self {
             choices,
+            selected,
+            count,
             label: label.into(),
             icons: vec![],
             disabled: Default::default(),
@@ -193,36 +205,83 @@ impl RenderOnce for GlassSidebar {
         let t = GlassTheme::current(w);
         let mut icons = self.icons.into_iter();
         let id = self.choices.id().clone();
+        let height = (46. * w.system_preferences().text_scale.clamp(1., 2.)).round();
+        let gap = 3.;
+        let stride = height + gap;
+        let scroll = w.use_keyed_state((id.clone(), "reveal-row"), cx, |_, _| {
+            (maui::ScrollHandle::new(), None)
+        });
+        let mut stack = div().relative();
+        if let Some(selected) = self.selected {
+            let slide = motion::Indicator::sample(id.clone(), selected, self.count, w, cx);
+            stack = stack.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .top(px(stride * (slide.position - slide.stretch)))
+                    .h(px(height + 2. * stride * slide.stretch))
+                    .rounded(px(15.))
+                    .bg(t.selected)
+                    .border_1()
+                    .border_color(motion::opacity(t.foreground, 0.22)),
+            );
+        }
         let menu = self
             .choices
-            .render_items(Role::Tab, w, cx, |i, label, selected, el| {
+            .render_items_in(stack, Role::Tab, w, cx, |i, label, selected, el, w, cx| {
+                let emphasis = w.with_id(id.clone(), |w| {
+                    motion::state(("emphasis", i), selected, w, cx)
+                });
                 el.flex()
+                    .flex_none()
                     .items_center()
-                    .min_h(px(44.))
+                    .h(px(height))
                     .gap(px(10.))
                     .px(px(12.))
-                    .rounded(px(14.))
-                    .when(selected, |el| {
-                        el.bg(t.selected).font_weight(maui::FontWeight::SEMIBOLD)
-                    })
+                    .rounded(px(15.))
+                    .font_weight(maui::FontWeight::MEDIUM)
+                    .text_color(motion::mix(t.secondary, t.foreground, emphasis))
                     .when(self.disabled.contains(&i), |el| el.opacity(0.42))
                     .when(!self.disabled.contains(&i), |el| {
-                        el.focus_visible(focus).hover(|s| s.bg(t.separator))
+                        el.focus_visible(focus)
+                            .hover(|s| s.bg(motion::opacity(t.separator, 0.34)))
+                            .active(|s| s.bg(motion::opacity(t.selected, 0.65)))
                     })
                     .children(icons.next())
-                    .child(div().min_w_0().truncate().child(label.clone()))
+                    .child(div().flex_1().min_w_0().truncate().child(label.clone()))
             })
             .role(Role::TabList)
             .aria_label(self.label)
             .flex_col()
-            .gap(px(3.))
-            .min_h_0()
+            .gap(px(gap))
+            .size_full()
+            .track_scroll(&scroll.read(cx).0)
             .overflow_y_scroll();
         let mut panel = GlassSurface::new((id, "sidebar"))
-            .glass(Glass::regular().rounded(22.))
+            .glass(Glass::regular().rounded(23.))
+            .flex()
+            .flex_col()
+            .h(px((self.count as f32 * stride - gap).max(0.) + 16.))
+            .max_h_full()
+            .min_h_0()
             .p(px(8.))
             .text_color(t.foreground)
-            .child(menu);
+            .child(maui::container_query(move |size, _, cx| {
+                // Reveal the current destination on resize or type scaling,
+                // without undoing a manual scroll on the next animation frame.
+                let visible = self.selected.map(|index| (index, size.height, height));
+                if scroll.read(cx).1 != visible {
+                    scroll.update(cx, |(handle, last), _| {
+                        if let Some(index) = self.selected {
+                            // The moving background is the first child.
+                            handle.scroll_to_item(index + 1);
+                        }
+                        *last = visible;
+                    });
+                }
+                menu
+            }));
         panel.style().refine(&self.style);
         panel
     }
@@ -232,6 +291,7 @@ impl RenderOnce for GlassSidebar {
 #[derive(maui::IntoElement)]
 pub struct GlassPager {
     pages: ui::PageView,
+    progress: ui::PageProgress,
     dots: ui::ChoiceGroup,
     label: SharedString,
     style: StyleRefinement,
@@ -264,13 +324,14 @@ impl GlassPager {
         let pages = ui::PageView::new(id, count, index, build, move |i, w, cx| change(i, w, cx));
         Self {
             pages,
+            progress: ui::PageProgress::default(),
             dots,
             label: label.into(),
             style: Default::default(),
         }
     }
     pub fn progress(mut self, progress: &ui::PageProgress) -> Self {
-        self.pages = self.pages.progress(progress);
+        self.progress = progress.clone();
         self
     }
 }
@@ -283,9 +344,11 @@ impl RenderOnce for GlassPager {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = GlassTheme::current(w);
         let motion = GlassSettings::current(w, cx).motion();
+        let pages = self.pages.motion(motion).progress(&self.progress);
         let dots = self
             .dots
-            .render_items(Role::Tab, w, cx, |_, _, selected, el| {
+            .render_items(Role::Tab, w, cx, |i, _, selected, el| {
+                let progress = self.progress.clone();
                 el.flex()
                     .items_center()
                     .justify_center()
@@ -294,11 +357,29 @@ impl RenderOnce for GlassPager {
                     .rounded_full()
                     .focus_visible(focus)
                     .child(
-                        div()
-                            .h(px(8.))
-                            .w(px(if selected { 20. } else { 8. }))
-                            .rounded_full()
-                            .bg(if selected { t.foreground } else { t.selected }),
+                        maui::canvas(
+                            |_, _, _| (),
+                            move |bounds, _, w, _| {
+                                // PageView samples the live drag during layout, before the dots paint.
+                                let f = progress.position().map_or(
+                                    u8::from(selected) as f32,
+                                    |(page, offset)| {
+                                        (1. - (i as f32 - page as f32 - offset).abs()).max(0.)
+                                    },
+                                );
+                                let half = px(4. + 6. * f);
+                                let rect = maui::Bounds::new(
+                                    bounds.center() - maui::point(half, px(4.)),
+                                    maui::size(half * 2., px(8.)),
+                                );
+                                w.paint_quad(
+                                    maui::fill(rect, motion::mix(t.selected, t.foreground, f))
+                                        .corner_radii(px(4.)),
+                                );
+                            },
+                        )
+                        .w(px(20.))
+                        .h(px(8.)),
                     )
             })
             .role(Role::TabList)
@@ -309,7 +390,7 @@ impl RenderOnce for GlassPager {
             .w_full()
             .h(px(210.))
             .flex_none()
-            .child(div().min_h_0().flex_1().child(self.pages.motion(motion)))
+            .child(div().min_h_0().flex_1().child(pages))
             .child(dots);
         root.style().refine(&self.style);
         root
@@ -319,7 +400,7 @@ impl RenderOnce for GlassPager {
 type DestinationChange = Box<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// Navigation that collapses a sidebar into a menu when the content no longer fits.
-/// Supply the parent's available width for embedded layouts.
+/// The view fills a bounded parent. Each pane scrolls independently.
 #[derive(maui::IntoElement)]
 pub struct GlassSplitView {
     id: ElementId,
@@ -327,11 +408,12 @@ pub struct GlassSplitView {
     items: Vec<SharedString>,
     selected: usize,
     change: DestinationChange,
-    width: Option<f32>,
     sidebar: f32,
     minimum: f32,
     detail: AnyElement,
+    icons: Vec<AnyElement>,
     disabled: BTreeSet<usize>,
+    style: StyleRefinement,
 }
 impl GlassSplitView {
     pub fn new(
@@ -348,16 +430,17 @@ impl GlassSplitView {
             items: items.into_iter().map(Into::into).collect(),
             selected,
             change: Box::new(change),
-            width: None,
             sidebar: 184.,
             minimum: 350.,
             detail: detail.into_any_element(),
+            icons: Vec::new(),
             disabled: BTreeSet::new(),
+            style: Default::default(),
         }
     }
-    pub fn available_width(mut self, width: f32) -> Self {
-        self.width = Some(width.max(0.));
-        self
+    /// Optionally limit the split view to a specific width within its parent.
+    pub fn available_width(self, width: f32) -> Self {
+        self.w(px(width.max(0.)))
     }
     pub fn sidebar_width(mut self, width: f32) -> Self {
         self.sidebar = width.max(100.);
@@ -367,38 +450,96 @@ impl GlassSplitView {
         self.minimum = width.max(100.);
         self
     }
+    /// Leading symbols for the sidebar. The compact picker uses the labels.
+    pub fn icons(mut self, icons: impl IntoIterator<Item = impl IntoElement>) -> Self {
+        self.icons = icons
+            .into_iter()
+            .map(IntoElement::into_any_element)
+            .collect();
+        self
+    }
     pub fn disabled(mut self, items: impl IntoIterator<Item = usize>) -> Self {
         self.disabled.extend(items);
         self
     }
 }
+impl Styled for GlassSplitView {
+    fn style(&mut self) -> &mut StyleRefinement {
+        &mut self.style
+    }
+}
 impl RenderOnce for GlassSplitView {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        let width = self
-            .width
-            .unwrap_or_else(|| f32::from(w.fully_visible_bounds().size.width));
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let selected = self.selected.min(self.items.len().saturating_sub(1));
-        let compact = width < self.sidebar + self.minimum + 22.;
-        let root = if compact {
-            column().gap(px(12.)).child(
-                crate::GlassPicker::new("picker", self.label, self.items, selected, self.change)
-                    .disabled(self.disabled),
+        let f = motion::replacement((self.id.clone(), "destination"), selected, w, cx);
+        let mut root = div()
+            .id(self.id)
+            .size_full()
+            .max_w_full()
+            .min_h_0()
+            .min_w_0();
+        root.style().refine(&self.style);
+        root.child(maui::container_query(move |size, _, _| {
+            let padding = crate::optics::SHADOW;
+            let gap = 6.;
+            let compact = size.width < px(self.sidebar + self.minimum + 4. * padding + gap);
+            let panes = if self.items.is_empty() {
+                column()
+            } else if compact {
+                column().gap(px(4.)).child(
+                    div().flex_none().px(px(padding)).child(
+                        crate::GlassPicker::new(
+                            "picker",
+                            self.label.clone(),
+                            self.items,
+                            selected,
+                            self.change,
+                        )
+                        .disabled(self.disabled),
+                    ),
+                )
+            } else {
+                row().items_start().gap(px(gap)).child(
+                    div()
+                        .flex_none()
+                        .h_full()
+                        .w(px(self.sidebar + 2. * padding))
+                        .p(px(padding))
+                        .child(
+                            GlassSidebar::new(
+                                "sidebar",
+                                self.label.clone(),
+                                self.items,
+                                selected,
+                                self.change,
+                            )
+                            .icons(self.icons)
+                            .disabled(self.disabled)
+                            .w_full(),
+                        ),
+                )
+            };
+            // Only the detail scrolls and transitions. Its scroll position belongs
+            // to this destination and is never inherited by another one.
+            panes.size_full().child(
+                column()
+                    .id(("detail", selected))
+                    .min_w_0()
+                    .min_h_0()
+                    .flex_1()
+                    .when(!compact, |el| el.h_full())
+                    .overflow_y_scroll()
+                    .child(ui::translate(
+                        div()
+                            .flex_none()
+                            .w_full()
+                            .p(px(padding))
+                            .opacity(0.4 + 0.6 * f)
+                            .child(self.detail),
+                        move |_| maui::point(px(0.), px(8. * (1. - f))),
+                    )),
             )
-        } else {
-            row().items_start().gap(px(22.)).child(
-                GlassSidebar::new("sidebar", self.label, self.items, selected, self.change)
-                    .disabled(self.disabled)
-                    .w(px(self.sidebar))
-                    .flex_none(),
-            )
-        };
-        root.id(self.id).w(px(width)).max_w_full().child(
-            div()
-                .id("detail")
-                .min_w_0()
-                .when(!compact, |el| el.flex_1())
-                .child(self.detail),
-        )
+        }))
     }
 }
 

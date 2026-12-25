@@ -1,6 +1,7 @@
 //! Controlled menu, calendar, time and color selection.
 use crate::{
-    Date, Glass, GlassMenu, GlassMenuItem, GlassSurface, GlassTheme, Time, column, focus, row,
+    Date, Glass, GlassMenu, GlassMenuItem, GlassSurface, GlassTheme, Time, column, focus, motion,
+    row,
 };
 use jiff::ToSpan;
 use maui::{
@@ -59,14 +60,10 @@ impl RenderOnce for GlassPicker {
     fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
         let selected = (self.selected < self.labels.len()).then_some(self.selected);
         let mut menu = GlassMenu::new(self.id, self.label)
-            .selection(selected)
+            .selection(selected, self.compact)
             .w_full();
-        if self.compact
-            && let Some(i) = selected
-        {
-            menu = menu
-                .trigger(row().gap(px(7.)).child(self.labels[i].clone()).child("⌄"))
-                .menu_width(136.);
+        if self.compact {
+            menu = menu.menu_width(136.);
         }
         menu.style().refine(&self.style);
         menu.items(self.labels.into_iter().enumerate().map(|(i, label)| {
@@ -168,6 +165,7 @@ impl RenderOnce for GlassDatePicker {
             calendar.update(cx, |v, _| *v = view);
         }
         let first = view.first;
+        let reveal = motion::replacement((self.id.clone(), "month-reveal"), first, w, cx);
         let rtl = w.system_preferences().right_to_left;
         let jump = |delta: i32, name: &'static str, icon: &'static str| {
             let next = view.adjacent(delta, &self.bounds);
@@ -203,6 +201,10 @@ impl RenderOnce for GlassDatePicker {
                 div()
                     .id("month")
                     .role(Role::Heading)
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .opacity(0.45 + 0.55 * reveal)
                     .font_weight(maui::FontWeight::SEMIBOLD)
                     .child(format!("{} / {:02}", first.year(), first.month())),
             )
@@ -248,7 +250,7 @@ impl RenderOnce for GlassDatePicker {
             .read(cx)
             .clone();
         let mut grid = column()
-            .id(self.id)
+            .id(self.id.clone())
             .role(Role::Group)
             .aria_label(self.label)
             .aria_value(self.value.to_string())
@@ -257,8 +259,11 @@ impl RenderOnce for GlassDatePicker {
             .text_color(t.foreground)
             .child(header)
             .child(header_days);
-        for week in 0..(days + offset).div_ceil(7) {
-            let mut line = row();
+        // Browsing between short and long months must not move the controls
+        // below the calendar. Share the available height among actual weeks.
+        let weeks = (days + offset).div_ceil(7);
+        for week in 0..weeks {
+            let mut line = row().h(px(246. / weeks as f32)).opacity(0.5 + 0.5 * reveal);
             for i in week * 7..week * 7 + 7 {
                 let Some(day) = i.checked_sub(offset).filter(|&d| d < days) else {
                     line = line.child(div().flex_1());
@@ -266,6 +271,9 @@ impl RenderOnce for GlassDatePicker {
                 };
                 let date = dates[day];
                 let selected = date == self.value;
+                let emphasis = w.with_id(self.id.clone(), |w| {
+                    motion::state(date.to_string(), selected, w, cx)
+                });
                 let change = self.change.clone();
                 let day_focus = handle.clone();
                 let click = calendar.clone();
@@ -290,13 +298,12 @@ impl RenderOnce for GlassDatePicker {
                 .aria_selected(selected)
                 .flex_1()
                 .min_w_0()
-                .h(px(41.))
+                .h_full()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_full()
-                .when(!enabled[day], |el| el.opacity(0.33))
-                .when(selected, |el| el.bg(t.accent));
+                .when(!enabled[day], |el| el.opacity(0.33));
                 if Some(date) == active {
                     let allowed = self.allowed.clone();
                     let bounds = self.bounds.clone();
@@ -353,7 +360,17 @@ impl RenderOnce for GlassDatePicker {
                         }
                     });
                 }
-                line = line.child(button.child((day + 1).to_string()));
+                line = line.child(
+                    button.child(
+                        row()
+                            .justify_center()
+                            .size(px(36.))
+                            .max_w_full()
+                            .rounded_full()
+                            .bg(motion::opacity(t.accent, emphasis))
+                            .child((day + 1).to_string()),
+                    ),
+                );
             }
             grid = grid.child(line);
         }
@@ -539,31 +556,42 @@ impl RenderOnce for GlassColorPicker {
             self.choices
         };
         choices
-            .render_items(Role::RadioButton, w, cx, |i, _, selected, el| {
-                let color = self.colors[i];
-                let text = if color.r * 0.299 + color.g * 0.587 + color.b * 0.114 > 0.58 {
-                    rgb(0x151515)
-                } else {
-                    rgb(0xffffff)
-                };
-                el.flex()
-                    .items_center()
-                    .justify_center()
-                    .size(px(44.))
-                    .rounded_full()
-                    .focus_visible(focus)
-                    .child(
-                        GlassSurface::new("swatch")
-                            .glass(Glass::regular().tint(color).capsule())
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .size(px(32.))
-                            .rounded_full()
-                            .text_color(text)
-                            .when(selected, |el| el.border_2().border_color(text).child("✓")),
-                    )
-            })
+            .render_items_in(
+                div(),
+                Role::RadioButton,
+                w,
+                cx,
+                |i, _, selected, el, w, cx| {
+                    let emphasis = w.with_id(choices.id().clone(), |w| {
+                        motion::state(("swatch", i), selected, w, cx)
+                    });
+                    let color = self.colors[i];
+                    let text = if color.r * 0.299 + color.g * 0.587 + color.b * 0.114 > 0.58 {
+                        rgb(0x151515)
+                    } else {
+                        rgb(0xffffff)
+                    };
+                    el.flex()
+                        .items_center()
+                        .justify_center()
+                        .size(px(44.))
+                        .rounded_full()
+                        .focus_visible(focus)
+                        .child(
+                            GlassSurface::new("swatch")
+                                .glass(Glass::regular().tint(color).capsule())
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .size(px(32.))
+                                .rounded_full()
+                                .border_2()
+                                .border_color(motion::opacity(text, emphasis))
+                                .text_color(motion::opacity(text, emphasis))
+                                .child("✓"),
+                        )
+                },
+            )
             .role(Role::RadioGroup)
             .aria_label(self.label)
             .aria_disabled(self.disabled)

@@ -151,7 +151,9 @@ impl Layer {
                 let shapes = if self.shapes.is_empty() {
                     vec![{
                         let mut l = Lens::full(width, height, self.glass.radius);
-                        l.half = l.half.map(|v| v * (1. - 0.065 * self.pressure));
+                        // Keep wide controls from shrinking by tens of pixels.
+                        let inset = (width.min(height) * 0.033).min(3.5) * self.pressure;
+                        l.half = l.half.map(|v| (v - inset).max(0.));
                         l
                     }]
                 } else {

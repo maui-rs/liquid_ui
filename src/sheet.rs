@@ -10,7 +10,7 @@ use std::rc::Rc;
 struct Movement {
     index: usize,
     origin: Option<f32>,
-    height: f32,
+    track: Option<ui::SpringTrack>,
     speed: ui::DragVelocity,
 }
 
@@ -41,17 +41,16 @@ impl Sheet {
         let motion = GlassSettings::current(w, cx).motion();
         let available = f32::from(limit);
         let state = w.use_keyed_state((id.clone(), "detent"), cx, |_, _| Movement::default());
-        let current = state.read(cx);
         let min = self.stops.first().map(|v| v * available);
-        let goal = self.stops.get(current.index).map_or(0., |v| v * available);
-        let held = current.origin.is_some();
-        let y = ui::spring_value(
-            (id.clone(), "height"),
-            if held { current.height } else { goal },
-            motion.filter(|_| !held),
-            w,
-            cx,
-        );
+        let y = state.update(cx, |s, cx| {
+            let goal = self.stops.get(s.index).map_or(0., |v| v * available);
+            let track = s.track.get_or_insert_with(|| ui::SpringTrack::new(goal));
+            if s.origin.is_some() {
+                track.state().position
+            } else {
+                track.sample(goal, motion, w, cx)
+            }
+        });
         let height = min.map(|v| px(y.clamp(v, available)));
         let offset = (height.map_or(0., f32::from) - y).max(0.);
         let panel = panel.when_some(height, |el, h| el.h(h)).top(px(offset));
@@ -72,9 +71,29 @@ impl Sheet {
                 let extent = f32::from(bounds.size.height);
                 let dismiss = state.update(cx, |state, cx| {
                     let start = *state.origin.get_or_insert(y);
-                    let velocity = state.speed.sample(cx.background_executor().now(), drag);
-                    state.height = (start - drag)
-                        .clamp(-extent, if stops.is_empty() { 0. } else { available });
+                    let y = start - drag;
+                    let height = if let Some(max) = stops.last() {
+                        let stop = max * available;
+                        // Resist pulling beyond the highest stop, within the safe area.
+                        (y.min(stop) + (y - stop).max(0.) * 0.3).clamp(-extent, available)
+                    } else {
+                        y.clamp(-extent, 0.)
+                    };
+                    let velocity = state
+                        .speed
+                        .sample(cx.background_executor().now(), height)
+                        .clamp(-4. * available, 4. * available);
+                    let track = state
+                        .track
+                        .get_or_insert_with(|| ui::SpringTrack::new(height));
+                    track.set(
+                        height,
+                        if event.phase == TouchPhase::Ended {
+                            velocity
+                        } else {
+                            0.
+                        },
+                    );
                     cx.notify();
                     if event.phase == TouchPhase::Moved {
                         return false;
@@ -84,7 +103,7 @@ impl Sheet {
                     if event.phase != TouchPhase::Ended {
                         return false;
                     }
-                    let projected = state.height - velocity * 0.12;
+                    let projected = height + velocity * 0.12;
                     let threshold = min.map_or(-extent * 0.38, |v| v * 0.56);
                     if projected < threshold {
                         return true;
@@ -96,7 +115,7 @@ impl Sheet {
                 });
                 if dismiss && done.dismiss(w) {
                     // Retain the dragged position throughout the exit animation.
-                    state.update(cx, |s, _| s.origin = Some(s.height));
+                    state.update(cx, |s, _| s.origin = Some(y));
                 }
             },
         );

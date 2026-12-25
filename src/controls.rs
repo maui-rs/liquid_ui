@@ -1,4 +1,4 @@
-use crate::{Glass, GlassSettings, GlassTheme, focus, scene::Layer};
+use crate::{Glass, GlassSettings, GlassTheme, focus, motion, scene::Layer};
 use maui::{
     AnyElement, App, ClickEvent, ElementId, Role, SharedString, StyleRefinement, Toggled, Window,
     div,
@@ -23,17 +23,9 @@ fn button_layer(
     cx: &mut App,
 ) -> AnyElement {
     let state = w.control_state(id.clone());
-    let settings = GlassSettings::current(w, cx);
     let mut layer = Layer::new(id.clone(), glass);
     layer.interactive = !disabled;
-    layer.pressure = ui::spring_value(
-        (id.clone(), "press"),
-        if state.pressed && !disabled { 1. } else { 0. },
-        settings.motion(),
-        w,
-        cx,
-    )
-    .clamp(0., 1.);
+    layer.pressure = motion::state((id.clone(), "press"), state.pressed && !disabled, w, cx);
     layer.element(w, cx)
 }
 
@@ -122,7 +114,7 @@ impl ParentElement for GlassButton {
 impl RenderOnce for GlassButton {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = GlassTheme::current(w);
-        let glass = match self.emphasis {
+        let mut glass = match self.emphasis {
             GlassButtonStyle::Standard
                 if self.selected == Some(true) && self.glass.tint.a == 0. =>
             {
@@ -133,6 +125,7 @@ impl RenderOnce for GlassButton {
             GlassButtonStyle::Destructive => self.glass.tint(t.destructive),
             GlassButtonStyle::Plain => Glass::identity(),
         };
+        glass.tint = motion::tint(self.id.clone(), glass.tint, w, cx);
         let layer = button_layer(&self.id, glass, self.disabled, w, cx);
         let mut button = ui::pressable(
             self.id,
@@ -241,6 +234,8 @@ impl RenderOnce for GlassSwitch {
         } else {
             on
         };
+        let pressed = w.control_state(self.id.clone()).pressed && !self.disabled;
+        let stretch = motion::state((self.id.clone(), "thumb"), pressed, w, cx) * 6.;
         let mut glass = self.glass;
         glass.tint.a *= on;
         let track = button_layer(&self.id, glass, self.disabled, w, cx);
@@ -269,9 +264,10 @@ impl RenderOnce for GlassSwitch {
             div().relative().w(px(56.)).h(px(33.)).child(track).child(
                 div()
                     .absolute()
-                    .left(px(3. + 23. * x))
+                    .left(px(3. + (23. - stretch) * x))
                     .top(px(3.))
-                    .size(px(27.))
+                    .h(px(27.))
+                    .w(px(27. + stretch))
                     .rounded_full()
                     .bg(rgb(0xffffff))
                     .shadow_sm(),
@@ -525,16 +521,14 @@ impl RenderOnce for GlassTabs {
         let t = GlassTheme::current(w);
         let disabled = self.disabled;
         let segmented = self.segmented;
-        let motion = GlassSettings::current(w, cx).motion();
         let n = self.count.max(1) as f32;
-        let chosen = ui::spring_value((id.clone(), "tab"), self.selected as f32, motion, w, cx)
-            .clamp(0., n - 1.);
+        let slide = motion::Indicator::sample(id.clone(), self.selected, self.count, w, cx);
         let x = if w.system_preferences().right_to_left {
-            n - 1. - chosen
+            n - 1. - slide.position
         } else {
-            chosen
+            slide.position
         };
-        let bg = Layer::new(id, self.glass).element(w, cx);
+        let bg = Layer::new(id.clone(), self.glass).element(w, cx);
         let row = div()
             .relative()
             .h(px(54.))
@@ -555,8 +549,8 @@ impl RenderOnce for GlassTabs {
                                 div()
                                     .absolute()
                                     .h_full()
-                                    .left(relative(x / n))
-                                    .w(relative(1. / n))
+                                    .left(relative((x - slide.stretch) / n))
+                                    .w(relative((1. + 2. * slide.stretch) / n))
                                     .rounded_full()
                                     .bg(t.selected)
                                     .border_1()
@@ -577,7 +571,10 @@ impl RenderOnce for GlassTabs {
                 },
                 w,
                 cx,
-                move |index, label, selected, el, _, _| {
+                move |index, label, selected, el, w, cx| {
+                    let emphasis = w.with_id(id.clone(), |w| {
+                        motion::state(("emphasis", index), selected, w, cx)
+                    });
                     let icon = icons.next();
                     el.h_full()
                         .flex()
@@ -591,10 +588,11 @@ impl RenderOnce for GlassTabs {
                         .focus_visible(focus)
                         .when(!disabled.contains(&index), |el| {
                             el.hover(|s| s.bg(rgba(0xffffff14)))
+                                .active(|s| s.bg(t.separator))
                         })
                         .when(disabled.contains(&index), |el| el.opacity(0.42))
-                        .text_color(if selected { t.foreground } else { t.secondary })
-                        .when(selected, |el| el.font_weight(maui::FontWeight::SEMIBOLD))
+                        .text_color(motion::mix(t.secondary, t.foreground, emphasis))
+                        .font_weight(maui::FontWeight::MEDIUM)
                         .children(icon)
                         .child(div().min_w_0().max_w_full().truncate().child(label.clone()))
                 },

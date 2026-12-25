@@ -58,6 +58,7 @@ mod controls;
 mod data;
 mod feedback;
 mod fields;
+mod motion;
 mod navigation;
 mod optics;
 mod pickers;
@@ -249,5 +250,10 @@ fn column() -> maui::Div {
 }
 pub(crate) fn focus(s: maui::StyleRefinement) -> maui::StyleRefinement {
     use maui::prelude::*;
-    s.border_2().border_color(maui::rgb(0xffffff))
+    // A focus ring must never change the size or alignment of a control.
+    s.shadow(vec![
+        maui::BoxShadow::new(maui::px(0.), maui::px(0.), maui::rgb(0xffffff).into())
+            .spread_radius(maui::px(2.))
+            .inset(),
+    ])
 }

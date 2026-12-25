@@ -1,5 +1,5 @@
 //! Editor-backed fields and value controls.
-use crate::{Glass, GlassSettings, GlassSurface, GlassTheme, column, focus, row};
+use crate::{Glass, GlassSettings, GlassSurface, GlassTheme, column, focus, motion, row};
 use maui::{
     AnyElement, App, ElementId, FocusHandle, Role, SharedString, StyleRefinement, TextInputAction,
     TextInputConfiguration, TextInputPurpose, Toggled, Window, div, prelude::*, px, relative, rgba,
@@ -185,6 +185,25 @@ impl RenderOnce for GlassTextField {
             editor = editor.description(message.clone());
         }
         let focused = handle.is_focused(w) && !self.disabled;
+        let outline = motion::tint(
+            self.id.clone(),
+            if self.error.is_some() {
+                t.destructive
+            } else if focused {
+                t.foreground
+            } else {
+                rgba(0)
+            },
+            w,
+            cx,
+        );
+        let clearable = self.clearable && !self.disabled && !self.read_only;
+        let clear = motion::state(
+            (self.id.clone(), "clear-button"),
+            clearable && !self.empty,
+            w,
+            cx,
+        );
         let mut surface = GlassSurface::new(self.id)
             .glass(self.glass)
             .w_full()
@@ -198,13 +217,7 @@ impl RenderOnce for GlassTextField {
             .text_color(t.foreground)
             .rounded(px(self.glass.radius.min(1000.)))
             .border_2()
-            .border_color(if self.error.is_some() {
-                t.destructive
-            } else if focused {
-                t.foreground
-            } else {
-                rgba(0)
-            })
+            .border_color(outline)
             .children(self.leading)
             .child(
                 div()
@@ -215,28 +228,40 @@ impl RenderOnce for GlassTextField {
                     .line_height(px(23. * scale))
                     .child(editor),
             );
-        if self.clearable && !self.empty && !self.disabled && !self.read_only {
+        if clearable {
             let controller = self.controller;
-            surface = surface.child(
-                ui::pressable(
-                    "clear",
-                    Role::Button,
-                    format!("Clear {}", self.label),
-                    false,
-                    move |_, w, cx| {
-                        controller.clear(w, cx);
-                        handle.focus(w, cx);
-                    },
-                )
-                .flex()
-                .items_center()
-                .justify_center()
-                .size(px(30.))
-                .rounded_full()
-                .bg(t.selected)
-                .focus_visible(focus)
-                .child("×"),
+            let button = ui::pressable(
+                "clear",
+                Role::Button,
+                format!("Clear {}", self.label),
+                self.empty,
+                move |_, w, cx| {
+                    controller.clear(w, cx);
+                    handle.focus(w, cx);
+                },
+            )
+            .flex()
+            .items_center()
+            .justify_center()
+            .w(px(30.))
+            .h(px(23. * scale))
+            .flex_none()
+            .opacity(clear)
+            .rounded_full()
+            .focus_visible(focus)
+            .child(
+                crate::row()
+                    .justify_center()
+                    .size(px(21.))
+                    .rounded_full()
+                    .bg(t.selected)
+                    .child("×"),
             );
+            surface = if self.empty {
+                surface.child(ui::inert(button))
+            } else {
+                surface.child(button)
+            };
         }
         let mut root = column()
             .flex_none()
@@ -400,10 +425,11 @@ impl GlassStepper {
     }
 }
 impl RenderOnce for GlassStepper {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = GlassTheme::current(w);
         let range = ui::ValueRange::new(self.min, self.max).step(self.step);
         let v = range.normalize(self.value);
+        let f = motion::replacement((self.id.clone(), "number"), v, w, cx);
         let label = self
             .format
             .map_or_else(|| step_label(v, self.min, self.max, self.step), |f| f(v));
@@ -448,7 +474,14 @@ impl RenderOnce for GlassStepper {
                     .flex()
                     .items_center()
                     .child(action(-1, "Decrease", "−"))
-                    .child(row().min_w(px(40.)).justify_center().child(label))
+                    .child(ui::translate(
+                        row()
+                            .min_w(px(40.))
+                            .justify_center()
+                            .opacity(0.45 + f * 0.55)
+                            .child(label),
+                        move |_| maui::point(px(0.), px((1. - f) * 5.)),
+                    ))
                     .child(action(1, "Increase", "+")),
             )
     }

@@ -1,5 +1,5 @@
 //! Text suggestions reuse MAUI's listbox state, editor and keyboard handling.
-use crate::{Glass, GlassSettings, GlassSurface, GlassTextField, GlassTheme, Suggestions, row};
+use crate::{Glass, GlassSurface, GlassTextField, GlassTheme, Suggestions, motion, row};
 use maui::{
     App, ElementId, MouseButton, Role, SharedString, StyleRefinement, Window, div, prelude::*, px,
     rgba, ui, uniform_list,
@@ -104,6 +104,18 @@ impl RenderOnce for GlassAutocomplete {
         };
         let count = matches.as_ref().map_or(0, ui::SuggestionMatches::len);
         let expanded = count > 0;
+        let progress = motion::state((self.id.clone(), "open"), expanded, w, cx);
+        // The editor and keyboard only see current results. Keep the previous
+        // immutable snapshot just long enough to paint the exit transition.
+        let visible = w.with_global_id((self.id.clone(), "visible-results").into(), |id, w| {
+            w.with_element_state_mut::<Option<ui::SuggestionMatches>, _>(id, |slot, _| {
+                let snapshot = slot.get_or_insert_default();
+                if expanded || progress == 0. || self.disabled {
+                    *snapshot = matches.filter(|m| !m.is_empty());
+                }
+                snapshot.clone()
+            })
+        });
         let edit_change = self.change.clone();
         let edit_state = state.clone();
         let mut field =
@@ -128,7 +140,11 @@ impl RenderOnce for GlassAutocomplete {
             .flex_none()
             .min_w_0();
         root.style().refine(&self.style);
-        if let Some(options) = matches.filter(|m| !m.is_empty()) {
+        if !expanded && let Some(submit) = self.submit {
+            field = field.on_submit(submit);
+        }
+        if let Some(options) = visible {
+            let count = options.len();
             let tracker = state.clone();
             let labels = options.clone();
             let active = state.read(cx).highlighted().unwrap_or(0).min(count - 1);
@@ -146,8 +162,10 @@ impl RenderOnce for GlassAutocomplete {
                     select(index, w, cx)
                 }
             });
-            let choose = commit.clone();
-            field = field.on_submit(move |_, w, cx| choose(active, w, cx));
+            if expanded {
+                let choose = commit.clone();
+                field = field.on_submit(move |_, w, cx| choose(active, w, cx));
+            }
 
             let list = uniform_list("suggestions", count, move |range, _, _| {
                 range
@@ -183,15 +201,6 @@ impl RenderOnce for GlassAutocomplete {
             })
             .track_scroll(state.read(cx).scroll())
             .size_full();
-            let progress = ui::spring_value_from(
-                (self.id, "open"),
-                0.,
-                1.,
-                GlassSettings::current(w, cx).motion(),
-                w,
-                cx,
-            )
-            .clamp(0., 1.);
             let surface = GlassSurface::new("panel")
                 .glass(Glass::regular().rounded(19.).tint(rgba(0x142039ab)))
                 .size_full()
@@ -207,18 +216,13 @@ impl RenderOnce for GlassAutocomplete {
                         .child(list),
                 );
             let dismiss = state.clone();
-            root = root.child(
-                ui::dropdown(px(count.min(PAGE) as f32 * 44. + 12.), surface).on_dismiss(
-                    move |_, cx| {
-                        dismiss.update(cx, |s, cx| {
-                            s.close();
-                            cx.notify()
-                        })
-                    },
-                ),
-            );
-        } else if let Some(submit) = self.submit {
-            field = field.on_submit(submit)
+            let popup = ui::dropdown(px(count.min(PAGE) as f32 * 44. + 12.), surface);
+            root = root.child(motion::popup(popup, expanded, move |_, cx| {
+                dismiss.update(cx, |s, cx| {
+                    s.close();
+                    cx.notify()
+                })
+            }));
         }
         if focused {
             if state.read(cx).highlighted().is_none() {

@@ -1,7 +1,7 @@
 //! Anchored commands and window-owned presentations.
 use crate::{
     Glass, GlassButton, GlassButtonStyle, GlassSettings, GlassSurface, GlassTheme, column, focus,
-    row, scene::Layer,
+    motion, row, scene::Layer,
 };
 use maui::{
     AnyElement, App, ElementId, Entity, Role, ScrollHandle, SharedString, StyleRefinement, Window,
@@ -94,6 +94,7 @@ pub struct GlassMenu {
     disabled: bool,
     selected: Option<usize>,
     picker: bool,
+    compact: bool,
     style: StyleRefinement,
     content: Option<AnyElement>,
 }
@@ -107,6 +108,7 @@ impl GlassMenu {
             disabled: false,
             selected: None,
             picker: false,
+            compact: false,
             style: Default::default(),
             content: None,
         }
@@ -131,9 +133,10 @@ impl GlassMenu {
         self.content = Some(content.into_any_element());
         self
     }
-    pub(crate) fn selection(mut self, index: Option<usize>) -> Self {
+    pub(crate) fn selection(mut self, index: Option<usize>, compact: bool) -> Self {
         self.picker = true;
         self.selected = index;
+        self.compact = compact && index.is_some();
         self
     }
 }
@@ -145,7 +148,6 @@ impl Styled for GlassMenu {
 impl RenderOnce for GlassMenu {
     fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = GlassTheme::current(w);
-        let motion = GlassSettings::current(w, cx).motion();
         let items: Rc<[GlassMenuItem]> = self.items.into();
         let state = w.use_keyed_state((self.id.clone(), "menu-state"), cx, |_, _| {
             MenuState::default()
@@ -166,15 +168,7 @@ impl RenderOnce for GlassMenu {
             state.update(cx, |s, _| s.index = active);
         }
         let open = active.is_some();
-        let progress = ui::spring_value_from(
-            (self.id.clone(), "popup"),
-            0.,
-            if open { 1. } else { 0. },
-            motion,
-            w,
-            cx,
-        )
-        .clamp(0., 1.);
+        let progress = motion::state((self.id.clone(), "popup"), open, w, cx);
         let trigger = state.clone();
         let handle = w
             .use_keyed_state((self.id.clone(), "menu-focus"), cx, |_, cx| {
@@ -189,7 +183,7 @@ impl RenderOnce for GlassMenu {
             .and_then(|i| items.get(i))
             .map(|item| item.label.clone());
         let mut anchor = ui::pressable(
-            self.id,
+            self.id.clone(),
             Role::Button,
             self.label.clone(),
             disabled,
@@ -211,8 +205,8 @@ impl RenderOnce for GlassMenu {
         .justify_center()
         .min_h(px(46.))
         .rounded_full()
-        .px(px(15.))
-        .gap(px(9.))
+        .px(px(if self.compact { 6. } else { 15. }))
+        .gap(px(if self.compact { 4. } else { 9. }))
         .text_color(t.foreground)
         .when(!disabled, |el| {
             el.track_focus(&handle)
@@ -225,13 +219,26 @@ impl RenderOnce for GlassMenu {
         anchor = if let Some(content) = self.content {
             anchor.child(content)
         } else {
+            let reveal = motion::replacement((self.id.clone(), "value"), self.selected, w, cx);
             anchor
-                .child(div().min_w_0().truncate().child(self.label.clone()))
-                .when_some(selected, |el, v| {
-                    el.child(div().flex_1().min_w_0())
-                        .child(div().min_w_0().truncate().text_color(t.secondary).child(v))
+                .when(!self.compact, |el| {
+                    el.child(div().min_w_0().truncate().child(self.label.clone()))
                 })
-                .child(div().flex_none().child(if open { "⌃" } else { "⌄" }))
+                .when_some(selected, |el, v| {
+                    el.when(!self.compact, |el| el.child(div().flex_1().min_w_0()))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .opacity(0.45 + 0.55 * reveal)
+                                .when(!self.compact, |v| v.text_color(t.secondary))
+                                .child(v),
+                        )
+                })
+                .child(motion::chevron(
+                    std::f32::consts::PI * (0.5 - progress),
+                    t.secondary,
+                ))
         };
         if open || (progress > 0. && !disabled) {
             let scroll = state.read(cx).scroll.clone();
@@ -258,6 +265,9 @@ impl RenderOnce for GlassMenu {
                 };
                 let state = state.clone();
                 let command = item.clone();
+                let emphasis = w.with_id(self.id.clone(), |w| {
+                    motion::state(("menu-highlight", i), active == Some(i), w, cx)
+                });
                 let mut entry =
                     ui::pressable(i, role, item.label.clone(), disabled, move |_, w, cx| {
                         activate(&state, &command, w, cx)
@@ -278,9 +288,8 @@ impl RenderOnce for GlassMenu {
                             maui::Toggled::False
                         })
                     })
-                    .when(active == Some(i), |el| {
-                        el.bg(t.selected).aria_active_descendant()
-                    })
+                    .bg(motion::opacity(t.selected, emphasis))
+                    .when(active == Some(i), |el| el.aria_active_descendant())
                     .when(item.disabled, |el| el.opacity(0.43))
                     .when(!disabled, |el| el.hover(|s| s.bg(t.separator)))
                     .when(item.destructive, |el| el.text_color(maui::rgb(0xffaea9)));
@@ -306,11 +315,9 @@ impl RenderOnce for GlassMenu {
             let popup = ui::dropdown(px((items.len() as f32 * 44. + 12.).min(332.)), panel)
                 .width(px(self.width))
                 .allow_overlap(true);
-            anchor = anchor.child(if open {
-                popup.on_dismiss(move |_, cx| highlight(&dismiss, None, cx))
-            } else {
-                popup
-            });
+            anchor = anchor.child(motion::popup(popup, open, move |_, cx| {
+                highlight(&dismiss, None, cx)
+            }));
         }
         anchor.capture_key_down(move |e, w, cx| {
             if disabled {

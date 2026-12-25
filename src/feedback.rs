@@ -56,12 +56,14 @@ impl RenderOnce for GlassProgress {
                 .aria_min_numeric_value(0.)
                 .aria_max_numeric_value(1.)
                 .aria_numeric_value(f as f64)
-                .aria_value(percent.clone())
+                .aria_value(percent)
                 .child(
                     row()
                         .justify_between()
-                        .child(self.label)
-                        .when(self.show_value, |el| el.child(percent)),
+                        .child(div().flex_1().min_w_0().child(self.label))
+                        .when(self.show_value, |el| {
+                            el.child(format!("{:.0}%", visible * 100.))
+                        }),
                 )
                 .child(
                     GlassSurface::new("progress")
@@ -87,23 +89,38 @@ impl RenderOnce for GlassProgress {
                 .saturating_duration_since(*start.read(cx))
                 .as_secs_f32();
             let phase = if settings.reduce_motion {
-                0
+                0.
             } else {
                 w.request_animation_frame();
-                ((elapsed * 12.) as usize) % 10
+                (elapsed * 12.) % 10.
             };
-            let spinner = div().relative().size(px(24.)).children((0..10).map(|i| {
-                let angle = std::f32::consts::TAU * i as f32 / 10.;
-                div()
-                    .absolute()
-                    .size(px(4.))
-                    .rounded_full()
-                    .left(px(10. + 9. * angle.sin()))
-                    .top(px(10. - 9. * angle.cos()))
-                    .bg(t.foreground)
-                    .opacity(1. - ((phase + 10 - i) % 10) as f32 * 0.09)
-            }));
-            root = root.child(row().gap(px(10.)).child(spinner).child(self.label));
+            let spinner = div()
+                .relative()
+                .size(px(24.))
+                .flex_none()
+                .children((0..10).map(|i| {
+                    let angle = std::f32::consts::TAU * i as f32 / 10.;
+                    let distance = (phase - i as f32).rem_euclid(10.);
+                    let intensity = if distance <= 9. {
+                        1. - distance * 0.09
+                    } else {
+                        0.19 + (distance - 9.) * 0.81
+                    };
+                    div()
+                        .absolute()
+                        .size(px(4.))
+                        .rounded_full()
+                        .left(px(10. + 9. * angle.sin()))
+                        .top(px(10. - 9. * angle.cos()))
+                        .bg(t.foreground)
+                        .opacity(intensity)
+                }));
+            root = root.child(
+                row()
+                    .gap(px(10.))
+                    .child(spinner)
+                    .child(div().flex_1().min_w_0().child(self.label)),
+            );
         }
         root
     }

@@ -8,6 +8,40 @@ use maui::{
     px, size,
 };
 
+#[maui::test]
+fn indicator_retargets_without_jumping_and_honors_reduced_motion(cx: &mut TestAppContext) {
+    use std::{cell::Cell, rc::Rc, time::Duration};
+    struct Probe(Rc<Cell<usize>>, Rc<Cell<(f32, f32)>>);
+    impl Render for Probe {
+        fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            let slide = motion::Indicator::sample("selection".into(), self.0.get(), 7, w, cx);
+            self.1.set((slide.position, slide.stretch));
+            maui::div()
+        }
+    }
+    let index = Rc::new(Cell::new(0));
+    let sample = Rc::new(Cell::new((0., 0.)));
+    let (_, cx) = cx.add_window_view(|_, _| Probe(index.clone(), sample.clone()));
+    let draw = |cx: &mut VisualTestContext| {
+        cx.update(|w, cx| w.draw(cx).clear(cx));
+        sample.get()
+    };
+    assert_eq!(draw(cx), (0., 0.));
+    cx.executor().advance_clock(Duration::from_secs(3));
+    index.set(6);
+    assert_eq!(draw(cx), (0., 0.));
+    cx.executor().advance_clock(Duration::from_millis(55));
+    let (x, stretch) = draw(cx);
+    assert!(x > 0. && x < 6. && stretch > 0. && stretch <= 0.10);
+    index.set(0);
+    assert_eq!(draw(cx), (x, stretch));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    assert_eq!(draw(cx), (0., 0.));
+    cx.update(|_, cx| cx.set_reduce_motion(true));
+    index.set(4);
+    assert_eq!(draw(cx), (4., 0.));
+}
+
 fn node(cx: &mut VisualTestContext, name: &str) -> (NodeId, Node) {
     cx.update(|w, cx| {
         w.draw(cx).clear(cx);
@@ -283,32 +317,27 @@ fn filtered_search_preserves_source_indices_and_cancel_keeps_the_query(cx: &mut 
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let edit = cx.weak_entity();
             let submit = edit.clone();
-            GlassScene::new()
-                .settings(GlassSettings {
-                    reduce_motion: true,
-                    ..Default::default()
-                })
-                .child(
-                    GlassAutocomplete::new(
-                        "query",
-                        "Search",
-                        self.text.clone(),
-                        ["Lake", "TaHOe", "Hills", "Tahoe"],
-                        move |value, cx| {
-                            let _ = edit.update(cx, |s, cx| {
-                                s.text = value;
-                                cx.notify()
-                            });
-                        },
-                    )
-                    .on_select(cx.processor(|s, i, _, cx| {
-                        s.chosen.push(i);
-                        cx.notify()
-                    }))
-                    .on_submit(move |text, _, cx| {
-                        let _ = submit.update(cx, |s, _| s.submitted = text.into());
-                    }),
+            GlassScene::new().child(
+                GlassAutocomplete::new(
+                    "query",
+                    "Search",
+                    self.text.clone(),
+                    ["Lake", "TaHOe", "Hills", "Tahoe"],
+                    move |value, cx| {
+                        let _ = edit.update(cx, |s, cx| {
+                            s.text = value;
+                            cx.notify()
+                        });
+                    },
                 )
+                .on_select(cx.processor(|s, i, _, cx| {
+                    s.chosen.push(i);
+                    cx.notify()
+                }))
+                .on_submit(move |text, _, cx| {
+                    let _ = submit.update(cx, |s, _| s.submitted = text.into());
+                }),
+            )
         }
     }
     let (view, cx) = cx.add_window_view(|_, _| Query::default());
@@ -319,8 +348,19 @@ fn filtered_search_preserves_source_indices_and_cancel_keeps_the_query(cx: &mut 
     cx.simulate_input("ta");
     cx.run_until_parked();
     assert_eq!(node(cx, "Tahoe").1.role(), Role::ListBoxOption);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
+    node(cx, "Tahoe");
     cx.simulate_keystrokes("down escape");
-    cx.update(|_, cx| {
+    cx.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        assert!(
+            !w.last_a11y_tree_update()
+                .unwrap()
+                .nodes
+                .iter()
+                .any(|(_, n)| n.role() == Role::ListBoxOption)
+        );
         assert_eq!(view.read(cx).text, "ta");
         assert!(view.read(cx).chosen.is_empty());
     });

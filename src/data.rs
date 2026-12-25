@@ -1,5 +1,5 @@
 //! Collections with bounded viewports and lazy item builders.
-use crate::{Glass, GlassSurface, GlassTheme, Selection, focus};
+use crate::{Glass, GlassSurface, GlassTheme, Selection, focus, motion};
 use maui::{
     AnyElement, App, ElementId, Role, ScrollHandle, SharedString, StyleRefinement,
     UniformListScrollHandle, Window, accesskit::SortDirection, div, prelude::*, px, ui,
@@ -115,6 +115,7 @@ impl RenderOnce for GlassGrid {
 pub struct GlassColumn {
     label: SharedString,
     width: f32,
+    flexible: bool,
     numeric: bool,
     sortable: bool,
 }
@@ -123,9 +124,16 @@ impl GlassColumn {
         Self {
             label: label.into(),
             width: width.max(44.),
+            flexible: false,
             numeric: false,
             sortable: false,
         }
+    }
+    /// Share spare viewport width with other flexible columns. The configured
+    /// width remains the minimum when the table scrolls horizontally.
+    pub fn flexible(mut self) -> Self {
+        self.flexible = true;
+        self
     }
     pub fn numeric(mut self) -> Self {
         self.numeric = true;
@@ -151,6 +159,7 @@ pub struct GlassTable {
     id: ElementId,
     label: SharedString,
     columns: Vec<GlassColumn>,
+    glass: Glass,
     rows: usize,
     height: f32,
     build: Cell,
@@ -173,6 +182,7 @@ impl GlassTable {
             id: id.into(),
             label: label.into(),
             columns: columns.into_iter().collect(),
+            glass: Glass::regular().rounded(20.),
             rows,
             height: 44.,
             build: Box::new(move |r, c, w, cx| build(r, c, w, cx).into_any_element()),
@@ -183,6 +193,11 @@ impl GlassTable {
             handle: None,
             style: Default::default(),
         }
+    }
+    /// Use `Glass::identity()` to embed a table in an existing glass panel.
+    pub fn glass(mut self, glass: Glass) -> Self {
+        self.glass = glass;
+        self
     }
     pub fn row_height(mut self, height: f32) -> Self {
         self.height = height.max(1.);
@@ -221,17 +236,38 @@ impl Styled for GlassTable {
         &mut self.style
     }
 }
-impl RenderOnce for GlassTable {
-    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
-        let theme = GlassTheme::current(w);
-        let count = self.columns.len();
+// Sample under VirtualGrid's stable cell ID, including when rows are reordered.
+#[derive(maui::IntoElement)]
+struct CellHighlight(bool);
+impl RenderOnce for CellHighlight {
+    fn render(self, w: &mut Window, cx: &mut App) -> impl IntoElement {
+        let emphasis = motion::state("selected", self.0, w, cx);
+        div()
+            .absolute()
+            .left_0()
+            .top_0()
+            .size_full()
+            .bg(motion::opacity(GlassTheme::current(w).selected, emphasis))
+    }
+}
+
+impl GlassTable {
+    fn grid(self, viewport: f32, theme: GlassTheme) -> ui::VirtualGrid {
         let rows = self.rows.saturating_add(1);
+        let minimum: f32 = self.columns.iter().map(|col| col.width).sum();
+        let flexible = self.columns.iter().filter(|col| col.flexible).count();
+        let extra = (viewport - minimum).max(0.) / flexible.max(1) as f32;
         let widths = self
             .columns
             .iter()
-            .map(|col| px(col.width))
+            .map(|col| {
+                px(if col.flexible {
+                    col.width + extra
+                } else {
+                    col.width
+                })
+            })
             .collect::<Vec<_>>();
-        let selectable = self.selection.is_some();
         let mut grid = ui::VirtualGrid::new(
             "cells",
             rows,
@@ -288,7 +324,8 @@ impl RenderOnce for GlassTable {
                                 move |_, w, cx| change(selection.choosing(index), w, cx),
                             )
                             .aria_selected(selected)
-                            .when(selected, |el| el.bg(theme.selected))
+                            .relative()
+                            .child(CellHighlight(selected))
                             .hover(|s| s.bg(theme.separator))
                         } else {
                             div().id("cell").role(Role::Cell)
@@ -321,23 +358,41 @@ impl RenderOnce for GlassTable {
         if let Some(handle) = self.handle {
             grid = grid.track(&handle);
         }
+        grid
+    }
+}
+impl RenderOnce for GlassTable {
+    fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
+        let theme = GlassTheme::current(w);
+        let rows = self.rows.saturating_add(1);
+        let padding = if self.glass.material() == crate::Material::Identity {
+            0.
+        } else {
+            8.
+        };
         let mut root = div()
-            .id(self.id)
-            .role(if selectable { Role::Grid } else { Role::Table })
-            .aria_label(self.label)
+            .id(self.id.clone())
+            .role(if self.selection.is_some() {
+                Role::Grid
+            } else {
+                Role::Table
+            })
+            .aria_label(self.label.clone())
             .aria_row_count(rows)
-            .aria_column_count(count)
+            .aria_column_count(self.columns.len())
             .text_color(theme.foreground)
             .w_full()
-            .h(px((self.height * rows as f32).min(300.) + 16.))
+            .h(px((self.height * rows as f32).min(300.) + 2. * padding))
             .flex_none();
         root.style().refine(&self.style);
         root.child(
             GlassSurface::new("background")
-                .glass(Glass::regular().rounded(20.))
+                .glass(self.glass)
                 .size_full()
-                .p(px(8.))
-                .child(grid),
+                .p(px(padding))
+                .child(maui::container_query(move |size, _, _| {
+                    self.grid(size.width.into(), theme)
+                })),
         )
     }
 }

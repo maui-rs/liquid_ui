@@ -126,7 +126,7 @@ impl Paint {
         if width == 0 || height == 0 {
             return None;
         }
-        let mut data = Vec::with_capacity((width * height * 4) as usize);
+        let mut data = Vec::with_capacity((width * height) as usize);
         let dx = (w + 2. * SHADOW) / width as f32;
         let dy = (h + 2. * SHADOW) / height as f32;
 
@@ -145,16 +145,57 @@ impl Paint {
         let tint = glass.tint;
         let tint_color = [tint.b * 255., tint.g * 255., tint.r * 255., 255.];
         let tint_weight = unit(tint.a) * if self.settings.high_contrast { 0.4 } else { 1. };
-        let opaque = mix([51., 39., 30., 255.], tint_color, tint_weight);
-        let base = if dark {
-            [69., 43., 31., 99.]
+        let base = if solid {
+            [51., 39., 30., 255.]
+        } else if dark {
+            [63., 40., 25., 126.]
         } else {
             [255., 255., 255., 22.]
         };
+        let tint = mix(base, tint_color, tint_weight);
+        let zoom = 1. - 1. / glass.magnification;
+        let sample_x = |col: u32| (col as f32 + 0.5) * dx - SHADOW;
+        // A single rounded panel has a flat interior. Its color is constant
+        // across a scanline and its refraction is separable into x and y.
+        // Leave the bevel, shadows, pointer lighting and fused shapes to the
+        // signed-distance shader below.
+        let lens = self.shapes[0];
+        let inset = bevel.max(1.1 + 0.7 / scale);
+        let interior = lens.half[0] - lens.radius.max(inset);
+        let left = ((lens.center[0] - interior + SHADOW) / dx).ceil() as u32;
+        let right = (((lens.center[0] + interior + SHADOW) / dx) as u32).min(width);
+        let flat =
+            self.shapes.len() == 1 && self.pointer.is_none() && self.fill.is_none() && left < right;
+        let zoom_x = if flat && field.is_some() {
+            (left..right)
+                .map(|col| encode((w * 0.5 - sample_x(col)) * zoom))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
         for row in 0..height {
             let y = (row as f32 + 0.5) * dy - SHADOW;
-            for col in 0..width {
-                let x = (col as f32 + 0.5) * dx - SHADOW;
+            let local_y = (h * 0.5 - y) * zoom;
+            let face = flat && (y - lens.center[1]).abs() <= lens.half[1] - inset;
+            let mut col = 0;
+            while col < width {
+                if face && col == left {
+                    let shine = if solid {
+                        0.
+                    } else {
+                        (0.035 * unit(1. - y / h) + 0.075 * self.pressure) * glass.shine
+                    };
+                    let pixel = mix(tint, [255.; 4], unit(shine)).map(|v| v as u8);
+                    data.resize(data.len() + (right - left) as usize, pixel);
+                    if let Some(map) = &mut field {
+                        let y = encode(local_y);
+                        map.extend(zoom_x.iter().map(|&x| [255, y, x, 255]));
+                    }
+                    col = right;
+                    continue;
+                }
+                let x = sample_x(col);
+                col += 1;
                 let p = [x, y];
                 let mut f = self.shapes[0].field(p);
                 for lens in &self.shapes[1..] {
@@ -167,9 +208,9 @@ impl Paint {
                 let shadow_alpha = 64. * sq(shadow);
                 if coverage == 0. {
                     if let Some(map) = &mut field {
-                        map.extend_from_slice(&[0, 128, 128, 0]);
+                        map.push([0, 128, 128, 0]);
                     }
-                    data.extend_from_slice(&[12, 6, 3, shadow_alpha as u8]);
+                    data.push([12, 6, 3, shadow_alpha as u8]);
                     continue;
                 }
                 // A circular cap bends light inward. Smooth the transition to the
@@ -177,22 +218,17 @@ impl Paint {
                 let slope = unit(1. - d / bevel);
                 if let Some(map) = &mut field {
                     let bend = (1. - (1. - sq(slope)).sqrt()) * bevel * glass.refraction;
-                    let local_x = (w * 0.5 - x) * (1. - 1. / glass.magnification);
-                    let local_y = (h * 0.5 - y) * (1. - 1. / glass.magnification);
+                    let local_x = (w * 0.5 - x) * zoom;
                     // The map carries optical coefficients only. The renderer samples
                     // the actual scene on the GPU, including text, images and live controls.
-                    map.extend_from_slice(&[
+                    map.push([
                         (255. * (1. - 0.94 * sq(slope))) as u8,
                         encode(local_y - ny * bend),
                         encode(local_x - nx * bend),
                         (coverage * 255.) as u8,
                     ]);
                 }
-                let mut color = if solid {
-                    opaque
-                } else {
-                    mix(base, tint_color, tint_weight)
-                };
+                let mut color = tint;
                 if let Some((fraction, vertical, rtl)) = self.fill {
                     let (at, span) = if vertical {
                         (h - y, h)
@@ -224,7 +260,7 @@ impl Paint {
                 color = mix(color, [255.; 4], unit(shine));
                 let alpha = coverage * color[3] + (1. - coverage) * shadow_alpha;
                 let weight = coverage * color[3] / alpha.max(0.001);
-                data.extend_from_slice(&[
+                data.push([
                     (color[0] * weight) as u8,
                     (color[1] * weight) as u8,
                     (color[2] * weight) as u8,
@@ -232,12 +268,19 @@ impl Paint {
                 ]);
             }
         }
-        let frame = ImageFrame::from_bgra(width, height, data, Default::default()).ok()?;
+        let frame =
+            ImageFrame::from_bgra(width, height, data.into_flattened(), Default::default()).ok()?;
         let filter = if !solid {
             let texture = if let Some(reuse) = reuse {
                 reuse.field.clone()
             } else {
-                let map = ImageFrame::from_bgra(width, height, field?, Default::default()).ok()?;
+                let map = ImageFrame::from_bgra(
+                    width,
+                    height,
+                    field?.into_flattened(),
+                    Default::default(),
+                )
+                .ok()?;
                 Arc::new(RenderImage::from_frames([map]))
             };
             Some(maui::BackdropFilter {
@@ -313,6 +356,25 @@ mod tests {
             let (surface, filter) = paint.render().unwrap();
             assert!(filter.is_none());
             assert_eq!(pixel(&surface, 20, 20)[3], 255);
+        }
+    }
+
+    #[test]
+    fn panel_interior_matches_the_full_distance_field() {
+        for scale in [1., 1.5, 2.] {
+            let mut paint = Paint {
+                scale,
+                size: [232.5, 151.],
+                glass: Glass::regular().tint(maui::rgba(0x0142aa17)),
+                shapes: vec![Lens::full(232.5, 151., 24.)],
+                ..circle()
+            };
+            let (surface, map) = paint.render().unwrap();
+            // A distant pointer forces the general path with zero extra light.
+            paint.pointer = Some([-500., -500.]);
+            let (reference, reference_map) = paint.render().unwrap();
+            assert!(surface.as_bytes(0) == reference.as_bytes(0));
+            assert!(map.unwrap().field.as_bytes(0) == reference_map.unwrap().field.as_bytes(0));
         }
     }
 

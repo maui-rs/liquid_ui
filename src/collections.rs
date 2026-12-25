@@ -1,5 +1,5 @@
 //! Grouped content, settings rows, disclosure and single or multiple choice.
-use crate::{Glass, GlassSettings, GlassSurface, GlassTheme, column, focus, row};
+use crate::{Glass, GlassSettings, GlassSurface, GlassTheme, column, focus, motion, row};
 use maui::{
     AnyElement, App, Axis, ElementId, Role, SharedString, StyleRefinement, Window, div, prelude::*,
     px, ui,
@@ -66,13 +66,29 @@ impl ParentElement for GlassList {
 impl RenderOnce for GlassList {
     fn render(self, w: &mut Window, _: &mut App) -> impl IntoElement {
         let t = GlassTheme::current(w);
+        let form = self.role == Role::Form;
+        let heading = div()
+            .id("title")
+            .role(Role::Heading)
+            .font_weight(maui::FontWeight::SEMIBOLD)
+            .child(self.title.clone());
         let mut panel = GlassSurface::new("group")
             .glass(self.glass)
             .w_full()
             .flex()
             .flex_col()
             .p(px(9.))
-            .when(self.role == Role::Form, |el| el.gap(px(10.)));
+            .when(form, |el| el.p(px(14.)).gap(px(12.)));
+        let mut title = (!self.title.is_empty()).then_some(heading);
+        if form && let Some(title) = title.take() {
+            panel = panel.child(
+                title
+                    .px(px(5.))
+                    .pt(px(2.))
+                    .text_size(px(20.))
+                    .line_height(px(26.)),
+            );
+        }
         for (i, child) in self.content.into_iter().enumerate() {
             if i > 0 && self.separators {
                 panel = panel.child(div().mx(px(10.)).h(px(1.)).bg(t.separator));
@@ -88,16 +104,7 @@ impl RenderOnce for GlassList {
         root.id(self.id)
             .role(self.role)
             .aria_label(self.title.clone())
-            .when(!self.title.is_empty(), |el| {
-                el.child(
-                    div()
-                        .id("title")
-                        .role(Role::Heading)
-                        .px(px(10.))
-                        .font_weight(maui::FontWeight::SEMIBOLD)
-                        .child(self.title),
-                )
-            })
+            .when_some(title, |el, title| el.child(title.px(px(10.))))
             .child(panel)
             .when_some(self.footer, |el, text| {
                 el.child(
@@ -246,10 +253,10 @@ impl RenderOnce for GlassDisclosure {
             cx,
         )
         .clamp(0., 1.);
-        let closed = if w.system_preferences().right_to_left {
-            "‹"
+        let rotation = if w.system_preferences().right_to_left {
+            2. - f
         } else {
-            "›"
+            f
         };
         let trigger = ui::pressable(
             "expand",
@@ -269,12 +276,11 @@ impl RenderOnce for GlassDisclosure {
             el.focus_visible(focus).hover(|s| s.bg(t.separator))
         })
         .when(self.disabled, |el| el.opacity(0.45))
-        .child(self.title)
-        .child(
-            div()
-                .text_size(px(21.))
-                .child(if self.open { "⌄" } else { closed }),
-        );
+        .child(div().flex_1().min_w_0().child(self.title))
+        .child(motion::chevron(
+            rotation * std::f32::consts::FRAC_PI_2,
+            t.secondary,
+        ));
         let mut group = column()
             .w_full()
             .flex_none()
@@ -287,6 +293,11 @@ impl RenderOnce for GlassDisclosure {
                 .gap(px(6.))
                 .opacity(f)
                 .children(self.content);
+            let content = if self.open {
+                content.into_any_element()
+            } else {
+                ui::inert(content).into_any_element()
+            };
             group = group.child(ui::reveal(self.id, Axis::Vertical, f, content, w, cx));
         }
         group
@@ -335,8 +346,10 @@ impl RenderOnce for GlassChoiceList {
         } else {
             Role::RadioButton
         };
+        let id = self.choices.id().clone();
         self.choices
-            .render_items(role, w, cx, |i, label, chosen, el| {
+            .render_items_in(div(), role, w, cx, |i, label, chosen, el, w, cx| {
+                let f = w.with_id(id.clone(), |w| motion::state(("mark", i), chosen, w, cx));
                 el.flex()
                     .items_center()
                     .min_h(px(44.))
@@ -352,14 +365,18 @@ impl RenderOnce for GlassChoiceList {
                         row()
                             .justify_center()
                             .size(px(22.))
+                            .flex_none()
                             .rounded(px(if self.multiple { 6. } else { 11. }))
                             .border_1()
                             .border_color(t.secondary)
-                            .when(chosen, |el| {
-                                el.bg(t.accent).child(if self.multiple { "✓" } else { "●" })
-                            }),
+                            .bg(motion::opacity(t.accent, f))
+                            .child(div().opacity(f).child(if self.multiple {
+                                "✓"
+                            } else {
+                                "●"
+                            })),
                     )
-                    .child(label.clone())
+                    .child(div().flex_1().min_w_0().child(label.clone()))
             })
             .flex_col()
             .w_full()
