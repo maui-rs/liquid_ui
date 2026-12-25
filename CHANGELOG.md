@@ -1,3 +1,14 @@
+## 1.0.1
+
+- Split views adapt to their container width and let the detail pane scroll independently.
+- The sidebar stays in place between sections and keeps the selection visible on resize.
+- Sidebar and tab indicators change direction smoothly. Page dots follow swipes.
+- Refined animations for buttons, switches, text fields and pickers.
+- Sheets carry drag velocity into the snap animation.
+- Menus, suggestions and disclosure content stop accepting input as soon as they start closing.
+- Calendars keep a consistent height across months. Tables support flexible columns.
+- Reduced the rendering cost of large glass panels.
+
 ## 1.0.0
 
 - Added glass refraction, blur, tint and highlights that follow the pointer.

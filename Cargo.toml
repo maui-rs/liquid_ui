@@ -1,6 +1,6 @@
 [package]
 name = "liquid_ui"
-version = "1.0.0"
+version = "1.0.1"
 edition = "2024"
 rust-version = "1.97"
 description = "Liquid Glass controls, optical effects and fluid transitions for MAUI"
@@ -15,10 +15,10 @@ exclude = ["/example", "/.github"]
 
 [dependencies]
 jiff = { version = "1", default-features = false }
-maui = { version = ">=0.9.12", default-features = false }
+maui = { version = ">=0.9.13", default-features = false }
 
 [dev-dependencies]
-maui = { version = ">=0.9.12", default-features = false, features = ["test-support"] }
+maui = { version = ">=0.9.13", default-features = false, features = ["test-support"] }
 
 [profile.dev]
 debug = "limited"

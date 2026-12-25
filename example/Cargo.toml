@@ -15,16 +15,16 @@ width = 1120
 height = 780
 
 [dependencies]
-maui = { version = ">=0.9.12", features = ["plugins", "image"] }
-maui_platform = { version = ">=0.9.12" }
+maui = { version = ">=0.9.13", features = ["plugins", "image"] }
+maui_platform = { version = ">=0.9.13" }
 liquid_ui = { path = ".." }
 
 [build-dependencies]
-maui_build = { version = ">=0.9.12" }
+maui_build = { version = ">=0.9.13" }
 
 [target.'cfg(any(target_os = "macos", target_os = "linux", target_os = "windows"))'.dev-dependencies]
-maui = { version = ">=0.9.12", features = ["test-support"] }
-maui_platform = { version = ">=0.9.12", features = ["headless-renderer", "text-system"] }
+maui = { version = ">=0.9.13", features = ["test-support"] }
+maui_platform = { version = ">=0.9.13", features = ["headless-renderer", "text-system"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 
 [profile.dev]
