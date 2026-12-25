@@ -1,0 +1,26 @@
+[package]
+name = "liquid_ui"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.97"
+description = "Liquid Glass controls, optical effects and fluid transitions for MAUI"
+homepage = "https://maui.rs/examples#liquid_ui"
+repository = "https://github.com/maui-rs/liquid_ui"
+license = "MIT"
+keywords = ["maui", "liquid-glass"]
+categories = ["gui"]
+exclude = ["/example", "/.github"]
+
+[package.metadata.maui]
+
+[dependencies]
+jiff = { version = "1", default-features = false }
+maui = { version = ">=0.9.12", default-features = false }
+
+[dev-dependencies]
+maui = { version = ">=0.9.12", default-features = false, features = ["test-support"] }
+
+[profile.dev]
+debug = "limited"
+
+[workspace]
