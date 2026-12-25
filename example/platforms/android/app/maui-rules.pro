@@ -1,0 +1,1 @@
+-keep class rs.maui.MauiActivity { *; }

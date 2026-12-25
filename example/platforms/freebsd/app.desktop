@@ -1,0 +1,7 @@
+[Desktop Entry]
+Type=Application
+Name=liquid_ui_example
+Icon=liquid_ui_example
+Exec=liquid_ui_example
+Terminal=false
+Categories=Utility;

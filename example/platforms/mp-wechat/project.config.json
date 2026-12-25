@@ -1,0 +1,8 @@
+{
+  "projectname": "liquid_ui_example",
+  "appid": "touristappid",
+  "libVersion": "3.7.1",
+  "compileType": "miniprogram",
+  "miniprogramRoot": "./",
+  "setting": {"es6": true, "minified": true}
+}
