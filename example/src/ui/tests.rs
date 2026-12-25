@@ -155,6 +155,73 @@ fn live_backdrop_tracks_content_and_excludes_the_foreground() {
     assert_eq!(render(0x00ff00, false)[1], render(0x0000ff, false)[1]);
 }
 
+#[test]
+#[ignore = "requires a headless GPU renderer"]
+fn sidebar_paints_a_single_moving_highlight_after_idle() {
+    struct Sidebar(usize);
+    impl Render for Sidebar {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            GlassScene::new()
+                .theme(GlassTheme {
+                    selected: rgb(0xff0000),
+                    ..Default::default()
+                })
+                .child(
+                    GlassSidebar::new(
+                        "topics",
+                        "Topics",
+                        ["One", "Two", "Three", "Four"],
+                        self.0,
+                        |_, _, _| {},
+                    )
+                    .w_full(),
+                )
+        }
+    }
+    let mut cx = HeadlessAppContext::with_platform(
+        maui_platform::current_text_system(),
+        Arc::new(()),
+        maui_platform::current_headless_renderer,
+    );
+    let view = cx
+        .open_window(size(px(200.), px(240.)), |_, cx| cx.new(|_| Sidebar(0)))
+        .unwrap();
+    let handle = view.into();
+    let mut highlight = |ms, index| {
+        cx.advance_clock(std::time::Duration::from_millis(ms));
+        view.update(&mut cx, |s, _, cx| {
+            s.0 = index;
+            cx.notify()
+        })
+        .unwrap();
+        cx.update_window(handle, |_, w, cx| {
+            w.refresh();
+            w.draw(cx).clear(cx);
+        })
+        .unwrap();
+        let frame = cx.capture_screenshot(handle).unwrap();
+        let width = frame.size().width.0 as usize;
+        let mut rows = frame
+            .pixels()
+            .chunks_exact(width)
+            .enumerate()
+            .filter_map(|(y, row)| {
+                let [b, g, r, _] = row[width * 3 / 4];
+                (r > 220 && g < 50 && b < 50).then_some(y)
+            });
+        let first = rows.next().expect("missing highlight");
+        for (expected, y) in (first + 1..).zip(rows) {
+            assert_eq!(expected, y, "more than one highlight");
+        }
+        first
+    };
+    let start = highlight(0, 0);
+    assert_eq!(highlight(3000, 3), start);
+    let middle = highlight(70, 3);
+    let end = highlight(1000, 3);
+    assert!(start < middle && middle < end, "{start}, {middle}, {end}");
+}
+
 fn library(topic: usize) -> AppView {
     let mut app = AppView {
         page: 3,
@@ -166,6 +233,82 @@ fn library(topic: usize) -> AppView {
     };
     app.catalog.topic = topic;
     app
+}
+
+fn bounds(cx: &mut VisualTestContext, label: &str) -> maui::accesskit::Rect {
+    cx.update(|w, cx| {
+        w.draw(cx).clear(cx);
+        let node = w
+            .last_a11y_tree_update()
+            .unwrap()
+            .nodes
+            .iter()
+            .find(|(_, n)| n.label() == Some(label))
+            .unwrap_or_else(|| panic!("missing {label}"));
+        node.1.bounds().unwrap()
+    })
+}
+
+#[maui::test]
+fn library_navigation_stays_in_place_across_topics_and_scrolling(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| library(0));
+    cx.simulate_resize(size(px(920.), px(820.)));
+    cx.simulate_accessibility_activation();
+    let sidebar = catalog::TOPICS.map(|label| bounds(cx, label));
+    let bottom = bounds(cx, "Library");
+    assert!(sidebar[0].y0 > bounds(cx, "Settings").y1 + 30.);
+    for label in catalog::TOPICS
+        .into_iter()
+        .cycle()
+        .skip(1)
+        .take(catalog::TOPICS.len())
+    {
+        activate(cx, label);
+        assert_eq!(
+            sidebar,
+            catalog::TOPICS.map(|label| bounds(cx, label)),
+            "{label}"
+        );
+        assert_eq!(bounds(cx, "Library"), bottom);
+    }
+
+    for (width, navigation, x) in [(920., "Forms", 480.), (360., "Components", 140.)] {
+        cx.simulate_resize(size(px(width), px(520.)));
+        let before = bounds(cx, navigation);
+        let field = bounds(cx, "Pin to favorites");
+        cx.simulate_event(maui::ScrollEvent {
+            position: maui::point(px(x), px(238.)),
+            delta: maui::ScrollDelta::Pixels(maui::point(px(0.), px(-90.))),
+            ..Default::default()
+        });
+        assert!(
+            bounds(cx, "Pin to favorites").y0 < field.y0,
+            "width {width}"
+        );
+        assert_eq!(bounds(cx, navigation), before);
+        if width < 400. {
+            activate(cx, "Components");
+        }
+        activate(cx, "Choices");
+        assert_eq!(bounds(cx, navigation), before);
+        if width < 400. {
+            activate(cx, "Components");
+        }
+        activate(cx, "Forms");
+        assert_eq!(bounds(cx, "Pin to favorites"), field);
+    }
+}
+
+#[maui::test]
+fn resizing_a_short_sidebar_keeps_the_selected_row_visible(cx: &mut TestAppContext) {
+    let (_, cx) = cx.add_window_view(|_, _| library(6));
+    cx.simulate_resize(size(px(920.), px(820.)));
+    cx.simulate_accessibility_activation();
+    let row = bounds(cx, "Collections");
+    cx.simulate_resize(size(px(667.), px(375.)));
+    let item = bounds(cx, "Collections");
+    assert_eq!(item.height(), row.height());
+    assert!(item.y1 < bounds(cx, "Library").y0, "{item:?}");
 }
 
 #[maui::test]
@@ -287,9 +430,18 @@ fn calendar_browsing_and_period_changes_keep_independent_values(cx: &mut TestApp
     let (root, cx) = cx.add_window_view(|_, _| library(2));
     cx.simulate_resize(size(px(920.), px(910.)));
     cx.simulate_accessibility_activation();
-    for label in [
+    let time = bounds(cx, "Time hour");
+    // April 2028 spans six weeks while February spans five.
+    for month in [
+        "Next month",
         "Next month",
         "Previous month",
+        "Previous month",
+    ] {
+        activate(cx, month);
+        assert_eq!(bounds(cx, "Time hour"), time);
+    }
+    for label in [
         "2028-02-29",
         "12-hour clock",
         "Time period",

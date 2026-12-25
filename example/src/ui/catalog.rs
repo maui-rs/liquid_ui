@@ -93,7 +93,7 @@ fn edit(cx: &Context<AppView>, i: usize) -> impl Fn(String, &mut App) + 'static 
     }
 }
 impl Catalog {
-    pub(super) fn view(&self, available: f32, cx: &Context<AppView>) -> AnyElement {
+    pub(super) fn view(&self, cx: &Context<AppView>) -> AnyElement {
         let content = match self.topic {
             0 => self.forms(cx),
             1 => self.choices(cx),
@@ -111,7 +111,15 @@ impl Catalog {
             content,
             change(cx, |s| &mut s.topic),
         )
-        .available_width(available.min(604.))
+        .max_w(px(824.))
+        .sidebar_width(208.)
+        .min_detail_width(340.)
+        .icons(
+            [
+                Form, Choices, Calendar, Navigation, Panels, Feedback, Collection,
+            ]
+            .map(|icon| glyph(icon, 19., WHITE)),
+        )
         .into_any_element()
     }
 
@@ -131,8 +139,8 @@ impl Catalog {
             "albums",
             "Albums",
             [
-                GlassColumn::new("Album", 172.).sortable(),
-                GlassColumn::new("Photos", 124.).numeric().sortable(),
+                GlassColumn::new("Album", 116.).flexible().sortable(),
+                GlassColumn::new("Photos", 110.).numeric().sortable(),
             ],
             rows.len(),
             move |r, c, _, _| {
@@ -144,6 +152,7 @@ impl Catalog {
                 }
             },
         )
+        .glass(Glass::identity())
         .row_key(move |r| rows[r].into())
         .sort(Some(self.order), change(cx, |s| &mut s.order))
         .selection(
@@ -170,16 +179,14 @@ impl Catalog {
         )
         .tile_height(46.)
         .h(px(162.));
-        column()
-            .gap(px(14.))
-            .items_center()
-            .child(text(
-                format!("{} photos in {}", ALBUMS[album].1, ALBUMS[album].0),
-                18.,
-            ))
-            .child(table.max_w(px(312.)).h(px(324.)))
-            .child(tiles.max_w(px(312.)))
-            .into_any_element()
+        GlassList::new(
+            "collection",
+            format!("{} photos in {}", ALBUMS[album].1, ALBUMS[album].0),
+        )
+        .form()
+        .child(table.h(px(308.)))
+        .child(tiles)
+        .into_any_element()
     }
 
     fn forms(&self, cx: &Context<AppView>) -> AnyElement {

@@ -52,6 +52,7 @@ pub struct AppView {
     light: f64,
     spacing: f64,
     merged: bool,
+    dragging_lens: bool,
 }
 impl Default for AppView {
     fn default() -> Self {
@@ -78,6 +79,7 @@ impl Default for AppView {
             light: 0.12,
             spacing: 0.57,
             merged: false,
+            dragging_lens: false,
         }
     }
 }
@@ -484,14 +486,16 @@ impl AppView {
             cx,
             |_, _| Some(maui::DragConstraint::Axis(maui::Axis::Horizontal)),
             move |e, b, _, cx| {
-                if e.phase != maui::TouchPhase::Cancelled {
-                    let dx = f32::from(e.position.x - b.origin.x) - center;
-                    root.update(cx, |s, cx| {
-                        s.spacing = (dx.abs() / (center - r - 8.)).clamp(0., 1.) as f64;
+                root.update(cx, |s, cx| {
+                    s.dragging_lens =
+                        matches!(e.phase, maui::TouchPhase::Started | maui::TouchPhase::Moved);
+                    if e.phase != maui::TouchPhase::Cancelled {
+                        let dx = f32::from(e.position.x - b.origin.x) - center;
+                        s.spacing = (dx.abs() / (center - r - 8.).max(1.)).min(1.) as f64;
                         s.merged = false;
-                        cx.notify()
-                    })
-                }
+                    }
+                    cx.notify()
+                })
             },
         );
         let glass = Glass::clear()
@@ -516,6 +520,7 @@ impl AppView {
                         div().absolute().size_full().top_0().left_0().child(
                             GlassContainer::new("merge")
                                 .glass(glass)
+                                .animated(!self.dragging_lens)
                                 .size_full()
                                 .spacing(48.)
                                 .shape(GlassShape::circle("left", center - distance, r + 15., r))
@@ -558,12 +563,14 @@ impl AppView {
 
 impl Render for AppView {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let visible = w.fully_visible_bounds().size;
-        let (width, height) = (f32::from(visible.width), f32::from(visible.height));
-        let pad = if width < 560. { 16. } else { 26. };
+        let bounds = w.fully_visible_bounds();
+        let (width, height) = (f32::from(bounds.size.width), f32::from(bounds.size.height));
+        let pad = (width * 0.042).clamp(12., 26.);
+        let inset = (height * 0.032).clamp(8., pad);
         let available = (width - 2. * pad).max(0.);
         let panel = available.min((height - 206.).clamp(268., 392.));
-        let side_by_side = height < 620. && available >= 2. * 268. + PREVIEW_GAP;
+        let side_by_side = available >= 2. * 344. + PREVIEW_GAP
+            || (height < 620. && available >= 2. * 268. + PREVIEW_GAP);
         let preview_width = if side_by_side {
             ((available - PREVIEW_GAP) / 2.).min(344.)
         } else {
@@ -582,14 +589,35 @@ impl Render for AppView {
             2 => self
                 .motion(preview_width, side_by_side, w, cx)
                 .into_any_element(),
-            3 => self.catalog.view(available, cx),
+            3 => self.catalog.view(cx),
             _ => self.options(panel, cx).into_any_element(),
         };
         let motion = (!prefs.reduce_motion).then_some(prefs.spring);
         let t = ui::spring_value_from(("reveal", current), 0., 1., motion, w, cx).clamp(0., 1.);
-        let body = ui::translate(div().flex_none().opacity(t).child(content), move |_| {
-            maui::point(px(0.), px((1. - t) * 16.))
-        });
+        let body = div()
+            .id(("body", current))
+            .flex_1()
+            .w_full()
+            .min_h_0()
+            .opacity(0.4 + 0.6 * t);
+        let body = if current == 3 {
+            // Keep navigation and detail on one baseline, independent of the
+            // selected example's height. Preserve space on short windows.
+            let top = ((height - 480.) * 0.105).clamp(0., 48.);
+            body.flex().justify_center().pt(px(top)).child(content)
+        } else {
+            body.overflow_y_scroll().child(
+                column()
+                    .items_center()
+                    .justify_center()
+                    .w_full()
+                    .min_h(maui::relative(1.))
+                    .py(px(10.))
+                    .child(ui::translate(div().flex_none().child(content), move |_| {
+                        maui::point(px(0.), px((1. - t) * 10.))
+                    })),
+            )
+        };
         GlassScene::new()
             .settings(prefs)
             .child(
@@ -609,31 +637,18 @@ impl Render for AppView {
             ))
             .child(
                 column()
-                    .size_full()
+                    .absolute()
+                    .left(bounds.left())
+                    .top(bounds.top())
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
                     .text_color(rgb(WHITE))
                     .items_center()
-                    .pt(px(pad))
-                    .pb(px(pad))
+                    .py(px(inset))
                     .px(px(pad))
-                    .gap(px(8.))
+                    .gap(px(if height < 480. { 4. } else { 8. }))
                     .child(self.header(cx))
-                    .child(
-                        div()
-                            .id(("body", current))
-                            .flex_1()
-                            .w_full()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .child(
-                                column()
-                                    .items_center()
-                                    .justify_center()
-                                    .w_full()
-                                    .min_h(maui::relative(1.))
-                                    .py(px(10.))
-                                    .child(body),
-                            ),
-                    )
+                    .child(body)
                     .child(
                         GlassTabs::new(
                             "pages",

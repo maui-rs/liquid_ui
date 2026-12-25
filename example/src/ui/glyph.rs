@@ -21,6 +21,13 @@ pub enum Symbol {
     Motion,
     Spark,
     Arrow,
+    Form,
+    Choices,
+    Calendar,
+    Navigation,
+    Panels,
+    Feedback,
+    Collection,
 }
 
 pub fn glyph(symbol: Symbol, size: f32, color: u32) -> impl IntoElement {
@@ -73,6 +80,21 @@ pub fn glyph(symbol: Symbol, size: f32, color: u32) -> impl IntoElement {
             r#"<path fill="black" d="M10 4c-1 7-2 8-8 9 6 1 7 2 8 9 1-7 2-8 8-9-6-1-7-2-8-9M19 2v6m-3-3h6"/>"#
         }
         Arrow => r#"<path d="M3 12h18M7 8l-4 4 4 4M17 8l4 4-4 4"/>"#,
+        Form => {
+            r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M7 8h10M7 12h10M7 16h5"/>"#
+        }
+        Choices => r#"<circle cx="12" cy="12" r="9"/><path d="m8 12 3 3 5-6"/>"#,
+        Calendar => {
+            r#"<rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4m8-4v4M8 15h2m4 0h2"/>"#
+        }
+        Navigation => r#"<path d="M3 11 21 3l-8 18-2-8-8-2Z"/>"#,
+        Panels => {
+            r#"<rect x="3" y="3" width="18" height="18" rx="4"/><path d="M3 12h18m-11 4h4"/>"#
+        }
+        Feedback => r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v6m0 4v-.3"/>"#,
+        Collection => {
+            r#"<rect x="3" y="3" width="7" height="7" rx="2"/><rect x="14" y="3" width="7" height="7" rx="2"/><rect x="3" y="14" width="7" height="7" rx="2"/><rect x="14" y="14" width="7" height="7" rx="2"/>"#
+        }
     };
     let svg_data = format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">{data}</svg>"#
