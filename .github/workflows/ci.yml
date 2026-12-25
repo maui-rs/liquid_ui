@@ -1,0 +1,41 @@
+name: Liquid UI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/target
+      CARGO_PROFILE_DEV_DEBUG: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux libraries for the gallery
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig-dev libwayland-dev libx11-xcb-dev \
+            libxcb-randr0-dev libxcb-xfixes0-dev libxkbcommon-dev libxkbcommon-x11-dev mesa-vulkan-drivers
+      - run: cargo fmt --check
+      - run: cargo fmt --manifest-path example/Cargo.toml --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test --locked
+      - run: cargo doc --locked --no-deps
+        env:
+          RUSTDOCFLAGS: -D warnings
+      - run: cargo clippy --manifest-path example/Cargo.toml --locked --all-targets -- -D warnings
+      - name: Check the Web gallery
+        run: |
+          rustup target add wasm32-unknown-unknown
+          cargo check --manifest-path example/Cargo.toml --locked --target wasm32-unknown-unknown
+      - name: Test and render the gallery
+        run: cargo test --manifest-path example/Cargo.toml --locked --lib -- --include-ignored --test-threads=1
